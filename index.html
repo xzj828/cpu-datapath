@@ -94,6 +94,9 @@ select{padding:7px;font-weight:600;height:37px}
 .signals{margin-top:6px;display:flex;gap:5px;flex-wrap:wrap}
 .signals code{font-size:14px;line-height:1.45;color:#27498c;background:#eef3fb;border-radius:5px;padding:3px 7px}
 .signals .clr{background:#fff2db;color:#925000}
+.pin-label{margin-top:10px}
+.signals.pins code{background:#eaf7f5;color:#05665e}
+.readout strong{font-size:14px}
 .branch{margin-top:12px;gap:4px;flex-wrap:wrap}.branch button{font:600 14px var(--mono);padding:5px 10px}
 .branch button[aria-pressed=true]{border-color:#729bef;background:var(--soft);color:var(--blue)}
 .branch span{font-size:12px;color:var(--muted);margin-right:5px}
@@ -113,7 +116,7 @@ dialog::backdrop{background:#11254269;backdrop-filter:blur(3px)}
 #blank{margin:15px 0;padding:6px;overflow:auto}
 #blank svg{max-height:52vh}
 #box.wide{width:min(1160px,96vw)}
-#box.wide .drawing{max-height:66vh}
+#box.wide .drawing{max-height:min(64vh,calc(90vh - 230px))}
 #box.wide #content{padding:8px 16px 15px}
 #box.wide .actions{margin-top:8px;justify-content:center}
 #box.wide #blank{margin:0}
@@ -233,12 +236,12 @@ function explain(o,t){
  const send=(src,dst,label,why)=>mk(label,src+' → '+dst,src+' → 总线 → '+dst,why,dst+' ← '+f[dst],[src],[dst],[],[src+'>'+dst]);
  const pcplus='PC：'+b.PC+' → '+f.PC;
  const role=jump?'跳转目标地址':direct?'数据所在的地址':alu>=11?'移位的位数':'立即数';
- if(t===0)return send('PC','AR','送指令地址','PC 保存本条指令的地址 '+b.PC+'。打开 pcbus，让地址经总线进入 AR，存储器靠 AR 选中这个单元。');
+ if(t===0)return send('PC','AR','送指令地址','PC 通过 16 位输出线 pcdbus 给出地址 '+b.PC+'。当 pcbus = 1 时，内部总线 dbus 选中这个地址。arload = 1，AR 在本拍装入它。');
  if(f.on.includes('read')){
    const fetch=t===1,second=t===4&&o.two,inc=fetch||second;
    return mk(fetch?'读取指令字':second?'读取第二字':'读出操作数','M[AR] → DR'+(inc?'，PC+1':''),'AR → M，M → DR',`AR 给出地址 ${b.AR}，存储器沿专线把${fetch?'指令字':second?role:'这个地址中的数据'} ${f.DR} 送入 DR。`+(inc?'同时 PC 自增 1，指向'+(fetch&&o.two?'第二字。':'下一条顺序指令。'):'这是读数据，PC 保持不变。'),`DR ← ${f.DR}${inc?'　'+pcplus:''}`,['AR','M'],inc?['DR','PC']:['DR'],[],['addr','read']);
  }
- if(t===2)return mk('装入 IR 并译码','DR → IR','DR → IR → 控制器',`DR 通过专线把 ${word} 送进 IR。控制器读高 5 位 ${bin(op,5)}，识别出 ${n}。${o.useD?'Rd 选中 '+D+'。':''}${o.useS?'Rs 选中 '+S+'。':''}`,'IR ← '+word,['DR'],['IR'],['CU'],['ir','decode']);
+ if(t===2)return mk('装入 IR 并译码','DR → IR','DR → IR → 控制器',`DR 的输出线 drdbus 直接把 ${word} 送进 IR，不经过总线，所以 drbus = 0。控制器读高 5 位 ${bin(op,5)}，识别出 ${n}。${o.useD?'Rd 选中 '+D+'。':''}${o.useS?'Rs 选中 '+S+'。':''}`,'IR ← '+word,['DR'],['IR'],['CU'],['ir','decode']);
  if(t===3&&o.two)return send('PC','AR','定位第二字','这是一条双字指令。PC 现在指向第二字 '+b.PC+'，把这个地址送入 AR，准备读取'+role+'。');
  if(t===5&&direct)return send('DR','AR','送数据地址',`第二字 ${imm} 是地址。让 DR 先把地址交给 AR，${store?'这样 DR 就能腾出来接收要写入的数据。':'下一拍再去这个地址取出真正的数据。'}`);
  if(f.on.includes('xload'))return send(rr?S:'DR','X','暂存右操作数',`先把${rr?'源寄存器 '+S+' 的值':ri?(alu>=11?'移位位数':'立即数'):'从存储器读出的数据'} ${f.X} 经总线送入 X。单总线同一拍只能有一个部件送数，下一拍要把总线让给 ${D}。`);
@@ -263,6 +266,24 @@ function explain(o,t){
 }
 
 
+// cpu.v 中各寄存器的 16 位输出，与控制器给出的单比特选通信号分开。
+const dataPins={PC:'pcdbus',DR:'drdbus',R0:'r0dbus',R1:'r1dbus',R2:'r2dbus',R3:'r3dbus',Y:'ydbus'};
+function transfers(a){
+ const {f,wires}=a, values=[];
+ const bus=wires.find(k=>k.includes('>'));
+ if(bus)values.push(dataPins[bus.split('>')[0]]+' → dbus = '+f.bus);
+ if(wires.includes('addr'))values.push('addr = '+f.AR);
+ if(wires.includes('read'))values.push('data_in = '+f.DR);
+ if(wires.includes('write'))values.push('drdbus → data_out = '+f.DR);
+ if(wires.includes('ir'))values.push('drdbus → IR = '+f.IR,'irout = '+f.IR);
+ if(wires.includes('x'))values.push('xout = '+f.X);
+ if(wires.includes('y'))values.push('aluout = '+f.Y);
+ return values;
+}
+function dataInfo(a){
+ const values=transfers(a);
+ return values.length?'<div class="caption pin-label">本拍用到的 16 位线路</div><div class="signals pins">'+values.map(v=>'<code>'+v+'</code>').join('')+'</div>':'';
+}
 let serial=0;
 function diagram(step,blank=false){
  const {f,from,to,via,wires}=step, on=blank?[]:f.on,active=blank?[]:wires;
@@ -286,9 +307,8 @@ function diagram(step,blank=false){
    blocks+=node(name,666,y,132);
    src[name]=[666,y+40];dst[name]=[666,y+12];
    labels+=sig(813,y+32,name.toLowerCase()+'load','start')+line('M809 '+(y+26)+'H799');
-   labels+=sig(542,y+61,name.toLowerCase()+'bus');
  }
- const ports={addr:'M213 130H134',read:'M134 330H213',write:'M213 301H134',ir:'M386 330V422H353',decode:'M213 422H134',x:'M650 354H706',y:'M763 411H781V514H757',z:'M763 387H813'};
+ const ports={addr:'M213 130H134',read:'M134 330H213',write:'M213 301H134',ir:'M353 330H386V422H353',decode:'M213 422H134',x:'M650 354H706',y:'M763 411H781V514H757',z:'M763 387H813'};
  const mid=478;
  for(const [key,[x,y]] of Object.entries(src))edge+=line('M'+x+' '+y+'H'+(x<mid?461:495));
  for(const [key,[x,y]] of Object.entries(dst))edge+=line('M'+(x<mid?461:495)+' '+y+'H'+x);
@@ -304,8 +324,12 @@ function diagram(step,blank=false){
  }
  const delay={addr:0,read:.32,ir:0,decode:.6,x:0,y:.5,z:.5};
  for(const [k,[x,y]] of Object.entries(src)){
-   const cx=x<mid?421:k==='Y'?580:542,dir=x<mid?1:-1;
-   const used=on.includes(k.toLowerCase()+'bus');
+   const cx=x<mid?428:546,dir=x<mid?1:-1;
+   const enable=k.toLowerCase()+'bus',used=on.includes(enable);
+   const carrying=used||(k==='DR'&&(active.includes('ir')||active.includes('write')));
+   const tx=x<mid?385:615,ty=k==='Y'?y+22:y-8;
+   labels+=text(tx,ty,dataPins[k],carrying?blue:'#34556e',16,carrying?800:600,true);
+   labels+=sig(cx,y+23,enable)+line('M'+cx+' '+(y+11)+'V'+(y+4),used?blue:wire,1.4,true);
    labels+='<path d="M'+(cx-dir*7)+' '+(y-7)+'v14l'+(dir*14)+' -7Z" stroke="'+(used?blue:quiet)+'" fill="'+(used?blue:'white')+'" stroke-width="1.5"/>';
  }
  for(const key of active){
@@ -330,11 +354,16 @@ function diagram(step,blank=false){
  blocks+=`<path d="M706 319L763 358V418L706 458V400L718 389L706 377Z" fill="${fill('ALU')}" stroke="${stroke('ALU')}" stroke-width="${role('ALU')?3:1.7}"/>`+text(739,395,'ALU',color('ALU'),18,700,true);
  labels+=sig(44,43,'write')+sig(107,43,'read')+line('M44 50V75')+line('M107 50V75');
  labels+=sig(283,93,'arload')+sig(246,178,'pcload')+sig(320,178,'pcinc')+sig(242,278,'dreload')+sig(322,278,'drload')+sig(283,385,'irload');
- labels+=sig(395,251,'pcbus')+sig(420,351,'drbus')+sig(173,289,'drebus');
- labels+=text(173,118,'地址',quiet,14,500)+text(173,352,'读数据',quiet,14,500);
- labels+=sig(616,318,'xload')+sig(852,350,'zload')+sig(712,477,'yload')+sig(580,537,'ybus');
+ labels+=sig(173,283,'drebus')+line('M173 286V296');
+ labels+='<path d="M180 294v14l-14 -7Z" stroke="'+(on.includes('drebus')?blue:quiet)+'" fill="'+(on.includes('drebus')?blue:'white')+'" stroke-width="1.5"/>';
+ labels+=text(173,118,'addr',active.includes('addr')?blue:quiet,16,600,true)+text(173,152,'地址',quiet,14,500);
+ labels+=text(173,321,'data_out',active.includes('write')?blue:quiet,15,600,true);
+ labels+=text(173,352,'data_in',active.includes('read')?blue:quiet,15,600,true)+text(173,410,'irout',active.includes('decode')?blue:quiet,15,600,true);
+ labels+=sig(616,316,'xload')+sig(852,348,'zload')+sig(712,475,'yload');
+ for(const [x,y] of [[283,104],[246,188],[320,188],[242,288],[322,288],[283,396],[616,328],[852,361],[712,488]])labels+=line('M'+x+' '+(y-8)+'V'+(y-1));
  labels+=text(805,453,role('ALU')?'alus='+f.alu:'alus',role('ALU')?amber:quiet,15,600,true,'start')+line('M798 448H746V432');
- labels+=text(595,413,'bus',quiet,15,500,true)+text(678,341,'x',quiet,16,500,true);
+ labels+=text(595,413,'dbus',active.some(k=>k.endsWith('>ALU'))?blue:quiet,16,600,true)+text(678,341,'xout',active.includes('x')?blue:quiet,16,600,true);
+ labels+=text(790,488,'aluout',active.includes('y')?blue:quiet,16,600,true,'start');
  labels+=`<circle cx="386" cy="330" r="3.6" fill="${active.includes('ir')?blue:quiet}"/>`;
  labels+=line('M44 448V466')+line('M74 448V466')+line('M104 448V466')+text(74,489,'控制信号',quiet,15,500);
  if(!blank&&step.final)labels+=text(74,514,'clr = 1',amber,17,700,true);
@@ -365,7 +394,7 @@ function select(o,beat=3){
 }
 function status(a){
  const bus=a.wires.some(k=>k.includes('>'));
- return `<span>16 位总线</span><strong>${bus?a.f.bus:'空闲'}</strong><span class="path">${a.path}</span>`;
+ return `<span>16 位总线</span><strong>${bus?transfers(a)[0]:'空闲'}</strong><span class="path">${a.path}</span>`;
 }
 function render(){
  const a=all[t];
@@ -374,7 +403,7 @@ function render(){
  document.querySelectorAll('.beat').forEach((el,i)=>el.setAttribute('aria-current',i===t));
  const sig=[...a.f.on];
  if(a.f.on.includes('yload'))sig.unshift('alus = '+a.f.alu);
- $('explain').innerHTML=`<h3><b>t${t}</b>${a.label}</h3><p>${esc(a.reason)}</p><div class="rval">${esc(a.value)}</div><div class="caption">本拍控制信号</div><div class="signals">${sig.map(s=>`<code class="${s==='clr'?'clr':''}">${s}</code>`).join('')}</div>${a.final?'<p>clr 使节拍回到 t0，准备取下一条指令。</p>':''}`;
+ $('explain').innerHTML=`<h3><b>t${t}</b>${a.label}</h3><p>${esc(a.reason)}</p><div class="rval">${esc(a.value)}</div><div class="caption">本拍控制信号</div><div class="signals">${sig.map(s=>`<code class="${s==='clr'?'clr':''}">${s.includes('=')?s:s+' = 1'}</code>`).join('')}</div>${dataInfo(a)}${a.final?'<p>clr 使节拍回到 t0，准备取下一条指令。</p>':''}`;
  $('prev').disabled=t===0;$('next').disabled=a.final;$('position').textContent=(t+1)+' / '+all.length;
  $('start').textContent=t<3?'跳到执行 t3':'从取指开始';
  if(a.final)stop();else playback();
@@ -441,9 +470,9 @@ function qa(o){
 }
 function notes(){
  const o=current,[q,a]=qa(o),z=o.last.Z;
- const body=all.slice(3).map(x=>`<div class="entry"><b>t${x.t}</b><div><strong>${esc(x.path)}</strong>　${esc(x.value)}<br>${esc(x.reason)}<div class="signals">${x.f.on.map(s=>'<code>'+s+'</code>').join('')}${x.f.on.includes('yload')?'<code>alus = '+x.f.alu+'</code>':''}</div></div></div>`).join('');
+ const body=all.slice(3).map(x=>`<div class="entry"><b>t${x.t}</b><div><strong>${esc(x.path)}</strong>　${esc(x.value)}<br>${esc(x.reason)}<div class="signals">${x.f.on.map(s=>'<code>'+s+'</code>').join('')}${x.f.on.includes('yload')?'<code>alus = '+x.f.alu+'</code>':''}</div>${dataInfo(x)}</div></div>`).join('');
  const talk=all.slice(3).map(x=>x.f.on.includes('yload')?`把 ${o.D} 经总线送入 ALU${o.unary?'':'，同时让 X 从另一端送数'}。${o.title}的结果 ${x.f.Y} 存入 Y，零标志 Z 更新为 ${x.f.Z}`:x.f.on.includes('read')?`从 ${x.f.AR} 读出 ${x.f.DR} 放进 DR${x.f.on.includes('pcinc')?'，同时 PC 加 1':''}`:o.jump&&x.final?`${o.cond?'检查到 Z 为 '+z+'，':''}${x.f.on.includes('pcload')?'把 DR 内的目标地址经总线写入 PC':'不跳转，PC 保持 '+x.f.PC}`:x.f.on.includes('write')?`由 AR 给出地址 ${x.f.AR}，把 DR 中的 ${x.f.DR} 沿写数据专线送入存储器`:o.n==='NOP'?'执行阶段不传送数据':'把 '+x.from[0]+' 中的 '+x.f[x.to[0]]+' 经总线送入 '+x.to[0]).join('。');
- modal('notes','答辩讲稿 · '+o.asm,`<h3>指着图这样讲</h3><p class="quote">这条指令的功能是${o.title}。取指时，PC 经总线送入 AR，存储器把指令字送入 DR，同时 PC 加 1。DR 沿专线送入 IR，控制器译码。执行时，${esc(talk)}。最后 clr 有效，节拍回到 t0。</p><h3>执行阶段逐拍对照</h3>${body}<h3>追问　${q}</h3><p>${a}</p><div class="actions"><button id="another">换一道题</button><button class="primary" id="see">回到图中演示</button></div>`);
+ modal('notes','答辩讲稿 · '+o.asm,`<h3>指着图这样讲</h3><p class="quote">这条指令的功能是${o.title}。取指时，PC 从 pcdbus 输出地址，pcbus 和 arload 有效，地址经总线送进 AR。存储器把指令字送入 DR，同时 PC 加 1。DR 通过 drdbus 直接送给 IR，控制器译码。执行时，${esc(talk)}。最后 clr 有效，节拍回到 t0。</p><h3>执行阶段逐拍对照</h3>${body}<h3>追问　${q}</h3><p>${a}</p><div class="actions"><button id="another">换一道题</button><button class="primary" id="see">回到图中演示</button></div>`);
  $('see').onclick=()=>$('box').close();$('another').onclick=randomQuestion;
 }
 function randomQuestion(){
@@ -455,6 +484,9 @@ function randomQuestion(){
 $('notes').onclick=notes;$('quiz').onclick=randomQuestion;
 $('help').onclick=()=>modal('help','读图说明',`<h3>先找起点，再沿蓝线看箭头</h3>
 <p>蓝色部件送出数据或地址，绿色部件写入，橙色部件参与运算或判断。移动的圆点表示方向。图中的数字是本拍结束时的值。黄色竖条是 16 位内部总线，蓝线只标出本拍用到的部分。</p>
+<h3>pcdbus 和 pcbus 怎么区分？</h3>
+<p><code>pcdbus</code> 是 PC 的 16 位输出线，携带地址。<code>pcbus</code> 是 1 位选通信号，决定内部总线 <code>dbus</code> 是否选用 PC 的值。即使 pcbus 为 0，pcdbus 上仍有 PC 的值。</p>
+<p>R0～R3、DR、Y 的输出线与选通信号也成对出现。例如 r3dbus 携带 R3 的值，r3bus 控制它能否送上总线。蓝色线名表示本拍用到了这条线。</p>
 <h3>哪些线不走总线？</h3><p>AR 给存储器 M 提供地址，M 与 DR 之间有独立的读、写数据线。DR 直接送 IR，IR 再交给控制器译码。X 直接连 ALU，ALU 的输出同时送往 Y 和 Z 的零检测电路。条件跳转时控制器还会读取 Z，原图省略了这条反馈线。</p>
 <h3>怎样读控制信号？</h3><p>r3bus 表示让 R3 驱动总线，xload 表示让 X 接收。drload 从内部总线装入 DR，dreload 从存储器装入 DR。drbus 向内部总线送数，drebus 向存储器送数。clr 只让节拍归零。列表给出有效的单比特控制信号，运算拍另列出 alus 的十进制值。</p>
 <h3>取指与执行</h3><p>切换指令默认定位 t3。点“从取指开始”或按 Home 回到 t0。t0～t2 为公共取指阶段，IR 在主时钟上升沿且 irload 和 step_fall 同时有效时装入。图中每一步代表一个控制节拍，圆点速度与硬件频率无关。</p>
